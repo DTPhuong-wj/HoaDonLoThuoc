@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, FileSpreadsheet, Check, Copy, AlertCircle, RefreshCw } from 'lucide-react';
 import { storageService } from '../../services/storageService';
+import scriptCode from '../../assets/googleAppsScript.txt?raw';
 
 interface SheetLinkModalProps {
   isOpen: boolean;
@@ -55,124 +56,7 @@ export const SheetLinkModal: React.FC<SheetLinkModalProps> = ({
   };
 
   const handleCopyScriptCode = () => {
-    const code = `/**
- * GOOGLE APPS SCRIPT: QUẢN LÝ LÔ  
- * 5 CỘT CHUẨN: stt, lô  , tên  , nhãn, ngày nhập
- * TÊN   TÁCH RIÊNG TỪNG DÒNG (KHÔNG GỘP)
- */
-const TAB_NAME = "QUAN_LY_LO_THUOC";
-const SYNC_SECRET_TOKEN = "mint_pharma_secure_sync_secret_token_2026";
-
-function onOpen() {
-  SpreadsheetApp.getUi().createMenu('🏥 Quản lý Lô  ')
-    .addItem('1. Khởi tạo Bảng 5 Cột chuẩn', 'setupSheet')
-    .addItem('2. Đánh lại STT', 'renumberSTT')
-    .addToUi();
-}
-
-function setupSheet() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sheet = ss.getSheetByName(TAB_NAME) || ss.insertSheet(TAB_NAME);
-  const headers = ["stt", "lô  ", "tên  ", "nhãn", "ngày nhập"];
-  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-  sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold").setFontColor("#ffffff").setBackground("#065f46").setHorizontalAlignment("center");
-  sheet.setRowHeight(1, 38);
-  sheet.setFrozenRows(1);
-}
-
-function renumberSTT() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(TAB_NAME);
-  if (!sheet) return;
-  const lastRow = sheet.getLastRow();
-  if (lastRow <= 1) return;
-  const stt = [];
-  for (let i = 1; i <= lastRow - 1; i++) stt.push([i]);
-  sheet.getRange(2, 1, lastRow - 1, 1).setValues(stt);
-}
-
-function doPost(e) {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) return ContentService.createTextOutput(JSON.stringify({success: false, message: "Hệ thống bận"})).setMimeType(ContentService.MimeType.JSON);
-  try {
-    const data = JSON.parse(e.postData.contents);
-    if (!data.token || data.token !== SYNC_SECRET_TOKEN) return ContentService.createTextOutput(JSON.stringify({success: false, message: "Sai token"})).setMimeType(ContentService.MimeType.JSON);
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    let sheet = ss.getSheetByName(TAB_NAME);
-    if (!sheet) { setupSheet(); sheet = ss.getSheetByName(TAB_NAME); }
-    const p = data.payload || {};
-
-    if (data.action === "CREATE_LOT") {
-      const bNum = String(p.batchNumber || '').trim();
-      const lColor = String(p.labelColor || 'Nhãn xanh').trim();
-      const iDate = String(p.importDate || '').trim();
-      let meds = Array.isArray(p.batchNames) && p.batchNames.length > 0 ? p.batchNames : [p.batchName || ' '];
-
-      let last = sheet.getLastRow();
-      for (let i = 0; i < meds.length; i++) {
-        sheet.appendRow([last, bNum, String(meds[i]).trim(), lColor, iDate]);
-        last = sheet.getLastRow();
-      }
-      renumberSTT();
-      return ContentService.createTextOutput(JSON.stringify({success: true})).setMimeType(ContentService.MimeType.JSON);
-    }
-    if (data.action === "UPDATE_LOT") {
-      const targetNum = String(p.oldBatchNumber || p.batchNumber || '').trim();
-      const targetName = String(p.oldBatchName || p.batchName || '').trim();
-      const last = sheet.getLastRow();
-      if (last > 1) {
-        const rows = sheet.getRange(2, 2, last - 1, 2).getValues();
-        for (let i = 0; i < rows.length; i++) {
-          if (String(rows[i][0]).trim() === targetNum && (targetName === '' || String(rows[i][1]).trim() === targetName)) {
-            sheet.getRange(i + 2, 2, 1, 4).setValues([[p.batchNumber, p.batchName, p.labelColor, p.importDate]]);
-            return ContentService.createTextOutput(JSON.stringify({success: true})).setMimeType(ContentService.MimeType.JSON);
-          }
-        }
-      }
-      sheet.appendRow([sheet.getLastRow(), p.batchNumber, p.batchName, p.labelColor, p.importDate]);
-      renumberSTT();
-      return ContentService.createTextOutput(JSON.stringify({success: true})).setMimeType(ContentService.MimeType.JSON);
-    }
-    if (data.action === "DELETE_LOT") {
-      // Khi xóa thì không cập nhật sheet, giữ nguyên dữ liệu trên sheet
-      return ContentService.createTextOutput(JSON.stringify({success: true, message: "Dữ liệu trên sheet được giữ nguyên"})).setMimeType(ContentService.MimeType.JSON);
-    }
-    return ContentService.createTextOutput(JSON.stringify({success: false})).setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({success: false, error: err.toString()})).setMimeType(ContentService.MimeType.JSON);
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-function doGet(e) {
-  try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    let sheet = ss.getSheetByName(TAB_NAME);
-    if (!sheet) { setupSheet(); sheet = ss.getSheetByName(TAB_NAME); }
-    const lastRow = sheet.getLastRow();
-    const batches = [];
-    if (lastRow > 1) {
-      const v = sheet.getRange(2, 1, lastRow - 1, 5).getValues();
-      for (let i = 0; i < v.length; i++) {
-        if (v[i][1] || v[i][2]) {
-          batches.push({
-            id: "s_" + (i + 1),
-            batchNumber: String(v[i][1] || '').trim(),
-            batchName: String(v[i][2] || '').trim(),
-            labelColor: String(v[i][3] || '').toLowerCase().includes('xanh') ? 'green' : 'white',
-            importDate: v[i][4] instanceof Date ? Utilities.formatDate(v[i][4], Session.getScriptTimeZone() || 'GMT+7', 'yyyy-MM-dd') : String(v[i][4] || '').trim()
-          });
-        }
-      }
-    }
-    return ContentService.createTextOutput(JSON.stringify({success: true, batches: batches})).setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({success: false, error: err.toString()})).setMimeType(ContentService.MimeType.JSON);
-  }
-}`;
-
-    navigator.clipboard.writeText(code);
+    navigator.clipboard.writeText(scriptCode);
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 2500);
   };

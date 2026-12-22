@@ -19,6 +19,7 @@ import { storageService } from '../../services/storageService';
 interface BatchesListPageProps {
   batches: Batch[];
   onSelectBatch: (batchId: string) => void;
+  onCheckBatch: (id: string, checked: boolean) => void;
   onEditBatch: (batch: Batch) => void;
   onDeleteBatch: (batch: Batch) => void;
   onOpenCreateBatch: () => void;
@@ -30,6 +31,7 @@ interface BatchesListPageProps {
 export const BatchesListPage: React.FC<BatchesListPageProps> = ({
   batches,
   onSelectBatch,
+  onCheckBatch,
   onEditBatch,
   onDeleteBatch,
   onOpenCreateBatch,
@@ -40,18 +42,6 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [filterLabel, setFilterLabel] = useState<BatchFilterType>(initialFilter);
   const [filterBatchNumber, setFilterBatchNumber] = useState<string>('all');
-
-  const [checked, setChecked] = useState<Record<string, boolean>>(() => {
-    try { return JSON.parse(localStorage.getItem('donthuoc_ct:product_checked:v1') || '{}') || {}; }
-    catch { return {}; }
-  });
-  const toggleChecked = (id: string, value: boolean) => {
-    setChecked((previous) => {
-      const next = { ...previous, [id]: value };
-      try { localStorage.setItem('donthuoc_ct:product_checked:v1', JSON.stringify(next)); } catch { /* Vẫn giữ trạng thái trong phiên hiện tại. */ }
-      return next;
-    });
-  };
 
   // Đếm số lượng theo nhãn
   const greenCount = batches.filter((b) => b.labelColor === 'green').length;
@@ -406,7 +396,7 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
                     {/* 1. STT */}
                     <td className="py-3.5 px-4 text-center font-mono font-medium text-slate-500">
                       <div className="flex items-center justify-center gap-2">
-                        <input type="checkbox" checked={!!checked[batch.id]} onChange={(e) => toggleChecked(batch.id, e.target.checked)} aria-label={`Đã kiểm tra đủ ${batch.batchName}`} className="w-4 h-4 accent-emerald-700 shrink-0" />
+                        <input type="checkbox" checked={!!batch.checked} onChange={(e) => onCheckBatch(batch.id, e.target.checked)} aria-label={`Đã kiểm tra đủ ${batch.batchName}`} className="w-4 h-4 accent-emerald-700 shrink-0" />
                         <span>{index + 1}</span>
                       </div>
                     </td>

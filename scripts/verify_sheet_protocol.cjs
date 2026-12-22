@@ -1,0 +1,53 @@
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+let uuid = 0;
+const rows = [['stt','lô','tên','nhãn','ngày','',''], [1,'L1','A','Nhãn xanh','2028-01-01','',''], [2,'L2✅','B','Nhãn trắng','2028-01-01','','']];
+const sheet = {
+  getMaxColumns: () => 7, getLastRow: () => rows.length,
+  getRange(r, c, height = 1, width = 1) {
+    return {
+      getValues: () => Array.from({length:height}, (_, i) => Array.from({length:width}, (_, j) => rows[r - 1 + i]?.[c - 1 + j] ?? '')),
+      setValues: (values) => { for (let i=0;i<height;i++) for (let j=0;j<width;j++) rows[r-1+i][c-1+j]=values[i][j]; },
+      setValue: (value) => { rows[r-1][c-1]=value; }, setDataValidation: () => {},
+    };
+  },
+  appendRow: (row) => rows.push(row),
+};
+const context = {
+  SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSheetByName: () => sheet }), newDataValidation: () => ({requireCheckbox() { return this; }, build() { return {}; }}) },
+  Utilities: { getUuid: () => `uuid-${++uuid}` }, Session: {},
+  LockService: {getScriptLock: () => ({tryLock: () => true, releaseLock: () => {}})},
+  ContentService: { MimeType: {JSON:'json'}, createTextOutput: (text) => ({text, setMimeType() {return this;}}) },
+};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('src/assets/googleAppsScript.txt', 'utf8'), context);
+const get = () => JSON.parse(context.doGet().text);
+const post = (action, id, payload) => JSON.parse(context.doPost({postData:{contents:JSON.stringify({token:'mint_pharma_secure_sync_secret_token_2026',protocolVersion:2,action,lotId:id,payload})}}).text);
+const originalData = rows.slice(1).map((row) => row.slice(0, 5));
+let result = get();
+assert.deepEqual(rows.slice(1).map((row) => row.slice(0, 5)), originalData);
+assert.equal(result.success, true);
+assert.equal(result.batches[1].checked, true);
+assert.equal(rows[2][1], 'L2✅');
+const id = result.batches[0].id;
+assert.ok(id);
+assert.equal(post('SET_CHECKED', result.batches[1].id, {checked:false}).success, true);
+assert.equal(get().batches[1].checked, false);
+assert.equal(post('SET_CHECKED', id, {checked:true}).success, true);
+rows.splice(1, 2, rows[2], rows[1]);
+assert.equal(get().batches.find((b) => b.id === id).checked, true);
+assert.equal(post('UPDATE_LOT', id, {batchNumber:'L1', batchName:'Changed', labelColor:'Nhãn xanh', importDate:'2028-01-01'}).success, true);
+assert.equal(get().batches.find((b) => b.id === id).checked, true);
+assert.equal(post('SET_CHECKED', id, {checked:false}).success, true);
+assert.equal(get().batches.find((b) => b.id === id).checked, false);
+const oldRows = rows.map((row) => row.slice());
+const payload = {batchNumber:'L3', labelColor:'Nhãn xanh', importDate:'2028-02-29', items:[{id:'new-id-1', name:'C'}, {id:'new-id-2', name:'D'}]};
+assert.equal(post('CREATE_LOT', 'new-id-1', payload).success, true);
+assert.deepEqual(rows.slice(0, oldRows.length), oldRows);
+assert.deepEqual(rows.slice(-2).map((row) => row[5]), ['new-id-1', 'new-id-2']);
+assert.equal(post('CREATE_LOT', 'new-id-1', payload).success, true);
+assert.equal(rows.length, oldRows.length + 2);
+rows[2][5] = rows[1][5];
+assert.equal(get().success, false);
+console.log('Sheet protocol checks passed');

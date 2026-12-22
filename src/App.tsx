@@ -45,11 +45,20 @@ const MainAppContent: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    const sync = async () => {
+      if (!storageService.isSheetConnected()) return;
+      const result = await storageService.syncFromSheetAutomatically();
+      if (!active) return;
+      loadData();
+      if (!result.success) showToast(`Không thể tự đồng bộ Sheet: ${result.message}`, 'error');
+    };
     loadData();
-    if (storageService.isSheetConnected()) {
-      storageService.processSyncQueue().then(() => loadData());
-    }
-  }, [loadData]);
+    void sync();
+    window.addEventListener('online', sync);
+    const refresh = window.setInterval(() => { if (document.visibilityState === 'visible') void sync(); }, 60_000);
+    return () => { active = false; window.clearInterval(refresh); window.removeEventListener('online', sync); };
+  }, [loadData, showToast]);
 
   const selectedBatch = selectedBatchId
     ? storageService.getBatchById(selectedBatchId) || batches.find((b) => b.id === selectedBatchId)
@@ -134,6 +143,8 @@ const MainAppContent: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans antialiased selection:bg-emerald-100 selection:text-emerald-900">
       <Header
+        batches={batches}
+        onSelectBatch={setSelectedBatchId}
         onOpenCreateBatch={handleOpenCreateBatch}
         onOpenSheetLink={() => setSheetLinkModalOpen(true)}
         isSheetConnected={isSheetConnected}
@@ -154,6 +165,10 @@ const MainAppContent: React.FC = () => {
           <BatchesListPage
             batches={batches}
             onSelectBatch={(id) => setSelectedBatchId(id)}
+            onCheckBatch={(id, checked) => {
+              try { storageService.setBatchChecked(id, checked); loadData(); }
+              catch { showToast('Không thể lưu trạng thái kiểm tra.', 'error'); }
+            }}
             onEditBatch={handleOpenEditBatch}
             onDeleteBatch={handleDeleteBatch}
             onOpenCreateBatch={handleOpenCreateBatch}

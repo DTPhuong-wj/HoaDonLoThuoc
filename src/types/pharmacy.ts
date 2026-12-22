@@ -13,7 +13,8 @@ export interface Batch {
   batchNumber: string; // Lô thuốc
   batchName: string; // Tên thuốc (tách riêng từng cái)
   labelColor: LabelColor; // 'green' -> Nhãn xanh | 'white' -> Nhãn trắng
-  importDate: string; // Ngày nhập (YYYY-MM-DD)
+  importDate: string; // Hạn sử dụng (YYYY-MM-DD)
+  checked?: boolean;
   status: 'active' | 'deleted';
   createdAt: string;
   updatedAt: string;
@@ -35,7 +36,7 @@ export interface BatchStatistics {
 
 export type BatchFilterType = 'all' | 'green' | 'white';
 
-export type SyncAction = 'CREATE_LOT' | 'UPDATE_LOT' | 'DELETE_LOT';
+export type SyncAction = 'CREATE_LOT' | 'UPDATE_LOT' | 'DELETE_LOT' | 'SET_CHECKED';
 
 export interface SyncEvent {
   id: string;
@@ -50,6 +51,8 @@ export interface SyncEvent {
     batchNames?: string[]; // Hỗ trợ lưu danh sách tên thuốc tách dòng
     labelColor: string;
     importDate: string;
+    items?: { id: string; name: string }[];
+    checked?: boolean;
     oldBatchNumber?: string;
     oldBatchName?: string;
   };

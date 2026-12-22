@@ -22,10 +22,10 @@ const DEFAULT_SETTINGS: SystemSettings = {
 
 export class StorageService {
   private isProcessingQueue = false;
+  private automaticSync: Promise<{ success: boolean; count: number; message: string }> | null = null;
 
   constructor() {
     this.initLocalStorage();
-    this.setupNetworkListener();
   }
 
   private initLocalStorage(): void {
@@ -66,14 +66,6 @@ export class StorageService {
     }
   }
 
-  private setupNetworkListener(): void {
-    if (typeof window !== 'undefined') {
-      window.addEventListener('online', () => {
-        this.processSyncQueue();
-      });
-    }
-  }
-
   getSettings(): SystemSettings {
     try {
       if (typeof window === 'undefined') return DEFAULT_SETTINGS;
@@ -104,12 +96,15 @@ export class StorageService {
       if (!raw) return [];
       const list = JSON.parse(raw);
       if (!Array.isArray(list)) return [];
+      let legacyChecked: Record<string, boolean> = {};
+      try { legacyChecked = JSON.parse(localStorage.getItem('donthuoc_ct:product_checked:v1') || '{}') || {}; } catch { /* Giữ dữ liệu đang có. */ }
       return list.map((b) => ({
         id: b.id,
         batchNumber: b.batchNumber || '',
         batchName: b.batchName || '',
         labelColor: (b.labelColor === 'white' ? 'white' : 'green') as LabelColor,
-        importDate: b.importDate || getTodayDateString(),
+        importDate: b.importDate || '',
+        checked: b.checked === true || (b.checked === undefined && legacyChecked[b.id] === true),
         status: b.status === 'deleted' ? 'deleted' : 'active',
         createdAt: b.createdAt || new Date().toISOString(),
         updatedAt: b.updatedAt || new Date().toISOString(),
@@ -187,7 +182,7 @@ export class StorageService {
 
     names.forEach((medName) => {
       const newBatch: Batch = {
-        id: generateUniqueId('med'),
+        id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : generateUniqueId('med'),
         batchNumber,
         batchName: medName,
         labelColor,
@@ -197,7 +192,7 @@ export class StorageService {
         updatedAt: now,
       };
       createdBatches.push(newBatch);
-      currentBatches.unshift(newBatch);
+      currentBatches.push(newBatch);
     });
 
     this.saveRawBatches(currentBatches);
@@ -207,6 +202,7 @@ export class StorageService {
     this.enqueueSyncEvent('CREATE_LOT', createdBatches[0].id, {
       batchNumber,
       batchNames: names,
+      items: createdBatches.map((batch) => ({ id: batch.id, name: batch.batchName })),
       labelColor: labelColorText,
       importDate,
     });
@@ -288,6 +284,19 @@ export class StorageService {
     };
   }
 
+  setBatchChecked(id: string, checked: boolean): void {
+    const batches = this.getRawBatches();
+    const batch = batches.find((item) => item.id === id);
+    if (!batch) throw new Error('Không tìm thấy sản phẩm');
+    batch.checked = checked;
+    this.saveRawBatches(batches);
+    this.enqueueSyncEvent('SET_CHECKED', id, {
+      batchNumber: batch.batchNumber, batchName: batch.batchName,
+      labelColor: batch.labelColor, importDate: batch.importDate, checked,
+    });
+    void this.processSyncQueue();
+  }
+
   /**
    * Xóa dòng thuốc trên Website (KHÔNG CẬP NHẬT HOẶC XÓA TRÊN GOOGLE SHEET)
    * Sheet chỉ lưu khi thêm mới và sửa.
@@ -366,6 +375,19 @@ export class StorageService {
       return { total: 0, successCount: 0, failedCount: 0 };
     }
 
+    if (!this.getSyncQueue().some((event) => event.status === 'pending' || event.status === 'failed')) {
+      return { total: 0, successCount: 0, failedCount: 0 };
+    }
+
+    // Chặn gửi tới Apps Script cũ trước khi thay đổi bất kỳ dữ liệu nào.
+    try {
+      const probe = await fetch(gasUrl, { method: 'GET' });
+      const version = await probe.json();
+      if (!probe.ok || version.protocolVersion !== 2 || version.success !== true) throw new Error('Cần triển khai Apps Script phiên bản mới');
+    } catch {
+      return { total: 0, successCount: 0, failedCount: 1 };
+    }
+    if (this.isProcessingQueue) return { total: 0, successCount: 0, failedCount: 0 };
     this.isProcessingQueue = true;
     const queue = this.getSyncQueue();
     const pendingEvents = queue.filter((e) => e.status === 'pending' || e.status === 'failed');
@@ -378,7 +400,11 @@ export class StorageService {
         event.lastAttempt = new Date().toISOString();
         event.retryCount = (event.retryCount || 0) + 1;
 
+        if (event.action === 'CREATE_LOT' && (!event.payload.items || !event.payload.items.length)) {
+          throw new Error('Sự kiện cũ thiếu ID cố định; cần đối chiếu trước khi gửi');
+        }
         const requestBody = {
+          protocolVersion: 2,
           token: settings.sheetsSyncSecret,
           eventId: event.eventId,
           action: event.action,
@@ -395,46 +421,50 @@ export class StorageService {
           body: JSON.stringify(requestBody),
         });
 
-        if (response.ok || response.type === 'opaque') {
-          let isSuccess = true;
-          try {
-            const resJson = await response.json();
-            if (resJson && resJson.success === false) {
-              isSuccess = false;
-              event.errorMessage = resJson.message || 'Lỗi xử lý';
-            }
-          } catch {
-            isSuccess = true;
-          }
-
-          if (isSuccess) {
-            event.status = 'synced';
-            event.errorMessage = undefined;
-            successCount++;
-          } else {
-            event.status = 'failed';
-            failedCount++;
-          }
-        } else {
+        if (!response.ok) throw new Error(`Lỗi HTTP ${response.status}`);
+        const resJson = await response.json();
+        if (resJson?.success !== true || resJson?.protocolVersion !== 2) {
           event.status = 'failed';
-          event.errorMessage = `Lỗi HTTP ${response.status}`;
+          event.errorMessage = resJson?.message || resJson?.error || 'Sheet chưa xác nhận đồng bộ';
           failedCount++;
+        } else {
+          event.status = 'synced';
+          event.errorMessage = undefined;
+          successCount++;
         }
       } catch (err: any) {
         event.status = 'failed';
         event.errorMessage = err.message || 'Lỗi kết nối';
         failedCount++;
       }
+      // Giữ thứ tự thao tác để tick cũ thất bại không ghi đè tick mới khi thử lại.
+      if (event.status === 'failed') break;
     }
 
-    this.saveSyncQueue(queue);
+    // Giữ các sự kiện mới được thêm trong lúc đang chờ mạng.
+    const processed = new Map(pendingEvents.filter((event) => event.lastAttempt).map((event) => [event.eventId, event]));
+    this.saveSyncQueue(this.getSyncQueue().map((event) => processed.get(event.eventId) || event));
     this.isProcessingQueue = false;
+    if (failedCount === 0 && this.getSyncQueue().some((event) => event.status === 'pending' && !processed.has(event.eventId))) void this.processSyncQueue();
 
     return {
       total: pendingEvents.length,
       successCount,
       failedCount,
     };
+  }
+
+  syncFromSheetAutomatically(): Promise<{ success: boolean; count: number; message: string }> {
+    if (this.automaticSync) return this.automaticSync;
+    this.automaticSync = (async () => {
+      if (!this.isSheetConnected()) return { success: false, count: 0, message: 'Chưa cấu hình kết nối Sheet.' };
+      await this.processSyncQueue();
+      if (this.isProcessingQueue || this.getSyncQueue().some((event) => event.status !== 'synced')) {
+        return { success: false, count: 0, message: 'Còn thay đổi chưa gửi được tới Sheet; dữ liệu trên máy được giữ lại.' };
+      }
+      return this.fetchBatchesFromSheet();
+    })().finally(() => { this.automaticSync = null; });
+    return this.automaticSync;
   }
 
   async fetchBatchesFromSheet(): Promise<{ success: boolean; count: number; message: string }> {
@@ -446,28 +476,69 @@ export class StorageService {
     }
 
     try {
+      if (this.isProcessingQueue || this.getSyncQueue().some((event) => event.status !== 'synced')) {
+        throw new Error('Còn thay đổi chưa đồng bộ; dữ liệu trên máy được giữ lại');
+      }
+      const beforeBatches = JSON.stringify(this.getRawBatches());
+      const beforeQueue = JSON.stringify(this.getSyncQueue());
       const response = await fetch(gasUrl, { method: 'GET' });
       if (!response.ok) {
         throw new Error(`Máy chủ Google phản hồi mã lỗi HTTP ${response.status}`);
       }
 
       const data = await response.json();
-      if (!data.success) {
-        throw new Error(data.error || 'Không thể đọc dữ liệu từ Sheet');
+      if (!data.success || data.protocolVersion !== 2 || !Array.isArray(data.batches)) {
+        throw new Error(data.message || data.error || 'Cần triển khai Apps Script phiên bản mới');
       }
 
-      const batchesFromSheet: Batch[] = (data.batches || []).map((b: any, index: number) => ({
-        id: b.id || `batch_sheet_${index + 1}`,
-        batchNumber: b.batchNumber || '',
-        batchName: b.batchName || '',
-        labelColor: b.labelColor === 'white' ? 'white' : 'green',
-        importDate: b.importDate || getTodayDateString(),
-        status: 'active',
-        createdAt: b.createdAt || new Date().toISOString(),
-        updatedAt: b.updatedAt || new Date().toISOString(),
-      }));
+      // Không ghi đè nếu người dùng hoặc một tab khác đã thay đổi dữ liệu trong lúc tải.
+      if (this.isProcessingQueue || beforeBatches !== JSON.stringify(this.getRawBatches()) || beforeQueue !== JSON.stringify(this.getSyncQueue())) {
+        throw new Error('Dữ liệu vừa thay đổi trong lúc tải; vui lòng thử lại');
+      }
+      const local = this.getRawBatches();
+      const ids = new Set<string>();
+      const key = (b: { batchNumber: string; batchName: string }) => JSON.stringify([b.batchNumber.trim(), b.batchName.trim()]);
+      const localByKey = new Map<string, Batch[]>();
+      const remoteByKey = new Map<string, number>();
+      for (const batch of local) localByKey.set(key(batch), [...(localByKey.get(key(batch)) || []), batch]);
+      for (const row of data.batches) {
+        if (typeof row.id !== 'string' || !row.id || ids.has(row.id) || typeof row.checked !== 'boolean') throw new Error('Sheet có ID trùng hoặc trạng thái kiểm tra không hợp lệ');
+        ids.add(row.id);
+        const k = key({ batchNumber: String(row.batchNumber || ''), batchName: String(row.batchName || '') });
+        remoteByKey.set(k, (remoteByKey.get(k) || 0) + 1);
+      }
+      let legacy: Record<string, boolean> = {};
+      try { legacy = JSON.parse(localStorage.getItem('donthuoc_ct:product_checked:v1') || '{}'); } catch { /* Không sửa dữ liệu cũ. */ }
+      const batchesFromSheet: Batch[] = data.batches.map((b: any) => {
+        const batchNumber = String(b.batchNumber || '');
+        const batchName = String(b.batchName || '');
+        const matches = localByKey.get(key({ batchNumber, batchName })) || [];
+        const match = local.find((item) => item.id === b.id) || (matches.length === 1 && remoteByKey.get(key({ batchNumber, batchName })) === 1 ? matches[0] : undefined);
+        return { id: b.id, batchNumber, batchName, labelColor: b.labelColor === 'white' ? 'white' : 'green',
+          importDate: b.importDate || '', checked: b.checked, status: 'active',
+          createdAt: match?.createdAt || b.createdAt || new Date().toISOString(), updatedAt: b.updatedAt || new Date().toISOString() };
+      });
+      // Kiểm tra toàn bộ trước khi chuyển bất cứ dấu tick cũ nào.
+      const migration: { oldId: string; target: Batch }[] = [];
+      for (const old of local) {
+        if (!legacy[old.id]) continue;
+        const matches = batchesFromSheet.filter((b) => key(b) === key(old));
+        if ((localByKey.get(key(old)) || []).length !== 1 || matches.length !== 1) {
+          throw new Error('Có dấu kiểm cũ không xác định được duy nhất trên Sheet; cần đối chiếu thủ công trước khi đồng bộ');
+        }
+        migration.push({ oldId: old.id, target: matches[0] });
+      }
+      for (const { oldId, target } of migration) {
+        if (!target.checked) {
+          target.checked = true;
+          this.enqueueSyncEvent('SET_CHECKED', target.id, { batchNumber: target.batchNumber, batchName: target.batchName, labelColor: target.labelColor, importDate: target.importDate, checked: true });
+        }
+        delete legacy[oldId];
+      }
+      if (migration.length) localStorage.setItem('donthuoc_ct:product_checked:v1', JSON.stringify(legacy));
 
       this.saveRawBatches(batchesFromSheet);
+      if (migration.length) void this.processSyncQueue();
 
       return {
         success: true,
