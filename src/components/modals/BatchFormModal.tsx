@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Package, CheckCircle2, Circle, AlertCircle, Plus, Trash2 } from 'lucide-react';
 import type { Batch, LabelColor } from '../../types/pharmacy';
-import { getTodayDateString } from '../../utils/formatters';
+import { formatDateVN, getTodayDateString, parseExpiryDate } from '../../utils/formatters';
 
 interface BatchFormModalProps {
   isOpen: boolean;
@@ -26,9 +26,13 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
   const [medicineNames, setMedicineNames] = useState<string[]>(['']);
   const [labelColor, setLabelColor] = useState<LabelColor>('green');
   const [importDate, setImportDate] = useState(getTodayDateString());
+  const [dateText, setDateText] = useState(formatDateVN(getTodayDateString()));
+  const [dateTouched, setDateTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    setDateTouched(false);
+    setDateText(formatDateVN(batchToEdit?.importDate || getTodayDateString()));
     if (batchToEdit) {
       setBatchNumber(batchToEdit.batchNumber);
       setMedicineNames([batchToEdit.batchName]);
@@ -104,8 +108,10 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
       return;
     }
 
-    if (!importDate) {
-      setError('Vui lòng chọn Ngày nhập');
+    const validDate = parseExpiryDate(dateText);
+    if (!validDate) {
+      setDateTouched(true);
+      setError('Vui lòng nhập Hạn sử dụng hợp lệ theo định dạng DD/MM/YYYY');
       return;
     }
 
@@ -113,7 +119,7 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
       batchNumber: batchNumber.trim(),
       batchNames: validNames,
       labelColor,
-      importDate,
+      importDate: validDate,
     });
   };
 
@@ -277,18 +283,18 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
             </div>
           </div>
 
-          {/* 4. Ngày nhập */}
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
-              <span>Ngày nhập</span>
-              <span className="text-rose-500">*</span>
-            </label>
-            <input
-              type="date"
-              value={importDate}
-              onChange={(e) => setImportDate(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-xs sm:text-sm font-semibold text-slate-800"
-            />
+            <label htmlFor="expiry-text" className="text-xs font-bold text-slate-700">Hạn sử dụng <span className="text-rose-500">*</span></label>
+            <div className="flex gap-2">
+              <input id="expiry-text" type="text" inputMode="numeric" placeholder="DD/MM/YYYY" value={dateText}
+                onChange={(e) => { const value = e.target.value; setDateText(value); setDateTouched(false); const parsed = parseExpiryDate(value); setImportDate(parsed || ''); if (error) setError(null); }}
+                onBlur={() => setDateTouched(true)} aria-invalid={dateTouched && !parseExpiryDate(dateText)}
+                className="min-w-0 flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm" />
+              <input type="date" aria-label="Chọn hạn sử dụng" value={importDate}
+                onChange={(e) => { setImportDate(e.target.value); setDateText(e.target.value ? formatDateVN(e.target.value) : ''); setDateTouched(false); if (error) setError(null); }}
+                className="min-w-0 w-36 px-2 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm" />
+            </div>
+            {dateTouched && !parseExpiryDate(dateText) && <p className="text-xs text-rose-600">Nhập ngày hợp lệ theo định dạng DD/MM/YYYY.</p>}
           </div>
 
           {/* Form Actions */}

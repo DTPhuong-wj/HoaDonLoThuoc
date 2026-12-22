@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import type { Batch, BatchFilterType } from '../../types/pharmacy';
 import { LabelColorBadge } from '../common/StatusBadge';
-import { formatDateVN } from '../../utils/formatters';
+import { formatDateVN, getExpiryStatus } from '../../utils/formatters';
 import { storageService } from '../../services/storageService';
 
 interface BatchesListPageProps {
@@ -40,6 +40,18 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [filterLabel, setFilterLabel] = useState<BatchFilterType>(initialFilter);
   const [filterBatchNumber, setFilterBatchNumber] = useState<string>('all');
+
+  const [checked, setChecked] = useState<Record<string, boolean>>(() => {
+    try { return JSON.parse(localStorage.getItem('donthuoc_ct:product_checked:v1') || '{}') || {}; }
+    catch { return {}; }
+  });
+  const toggleChecked = (id: string, value: boolean) => {
+    setChecked((previous) => {
+      const next = { ...previous, [id]: value };
+      try { localStorage.setItem('donthuoc_ct:product_checked:v1', JSON.stringify(next)); } catch { /* Vẫn giữ trạng thái trong phiên hiện tại. */ }
+      return next;
+    });
+  };
 
   // Đếm số lượng theo nhãn
   const greenCount = batches.filter((b) => b.labelColor === 'green').length;
@@ -341,7 +353,7 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
                 <th className="py-3.5 px-4">lô</th>
                 <th className="py-3.5 px-4">tên</th>
                 <th className="py-3.5 px-4 text-center">nhãn</th>
-                <th className="py-3.5 px-4 text-center">ngày nhập</th>
+                <th className="py-3.5 px-4 text-center">hạn sử dụng</th>
                 <th className="py-3.5 px-4 text-right">thao tác</th>
               </tr>
             </thead>
@@ -393,7 +405,10 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
                   <tr key={batch.id} className="hover:bg-slate-50/80 transition-colors group">
                     {/* 1. STT */}
                     <td className="py-3.5 px-4 text-center font-mono font-medium text-slate-500">
-                      {index + 1}
+                      <div className="flex items-center justify-center gap-2">
+                        <input type="checkbox" checked={!!checked[batch.id]} onChange={(e) => toggleChecked(batch.id, e.target.checked)} aria-label={`Đã kiểm tra đủ ${batch.batchName}`} className="w-4 h-4 accent-emerald-700 shrink-0" />
+                        <span>{index + 1}</span>
+                      </div>
                     </td>
 
                     {/* 2. Lô   */}
@@ -420,6 +435,9 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
                     {/* 5. Ngày nhập */}
                     <td className="py-3.5 px-4 text-center text-slate-600 font-medium">
                       {formatDateVN(batch.importDate)}
+                      {(getExpiryStatus(batch.importDate) === 'expiring' || getExpiryStatus(batch.importDate) === 'expired') && (
+                        <span className="block text-rose-700 font-bold">{getExpiryStatus(batch.importDate) === 'expired' ? 'Đã hết hạn' : 'Sắp hết hạn'}</span>
+                      )}
                     </td>
 
                     {/* Thao tác */}

@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { Batch } from '../../types/pharmacy';
 import { LabelColorBadge } from '../common/StatusBadge';
-import { formatDateVN } from '../../utils/formatters';
+import { formatDateVN, getExpiryStatus } from '../../utils/formatters';
 
 interface BatchDetailViewProps {
   batch: Batch;
@@ -125,11 +125,12 @@ export const BatchDetailView: React.FC<BatchDetailViewProps> = ({
 
           <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-100">
             <div className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">
-              4. Ngày nhập
+              4. Hạn sử dụng
             </div>
             <div className="text-base font-bold text-slate-800 flex items-center gap-2">
               <Calendar size={18} className="text-slate-400" />
               <span>{formatDateVN(batch.importDate)}</span>
+              {(getExpiryStatus(batch.importDate) === 'expiring' || getExpiryStatus(batch.importDate) === 'expired') && <span className="text-xs text-rose-700">{getExpiryStatus(batch.importDate) === 'expired' ? 'Đã hết hạn' : 'Sắp hết hạn'}</span>}
             </div>
           </div>
         </div>
