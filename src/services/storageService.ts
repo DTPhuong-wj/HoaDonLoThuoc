@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS: SystemSettings = {
 
 export class StorageService {
   private isProcessingQueue = false;
+  private queueProcessing: Promise<{ total: number; successCount: number; failedCount: number }> | null = null;
   private automaticSync: Promise<{ success: boolean; count: number; message: string }> | null = null;
 
   constructor() {
@@ -207,11 +208,11 @@ export class StorageService {
       importDate,
     });
 
-    this.processSyncQueue();
+    const sync = await this.processSyncQueue();
 
     return {
       success: true,
-      message: `Đã thêm ${names.length} tên thuốc tách riêng vào lô ${batchNumber}.`,
+      message: sync.failedCount || this.getSyncQueue().some((event) => event.status !== 'synced') ? 'Đã lưu trên máy, chưa gửi được tới Sheet; hệ thống sẽ thử lại.' : `Đã thêm ${names.length} tên thuốc vào lô ${batchNumber} và đồng bộ Sheet.`,
       count: names.length,
       batches: createdBatches,
     };
@@ -275,11 +276,11 @@ export class StorageService {
       oldBatchName: current.batchName,
     });
 
-    this.processSyncQueue();
+    const sync = await this.processSyncQueue();
 
     return {
       success: true,
-      message: 'Đã cập nhật thông tin thành công.',
+      message: sync.failedCount || this.getSyncQueue().some((event) => event.status !== 'synced') ? 'Đã lưu trên máy, chưa gửi được tới Sheet; hệ thống sẽ thử lại.' : 'Đã cập nhật và đồng bộ Sheet.',
       batch: updated,
     };
   }
@@ -363,10 +364,45 @@ export class StorageService {
     return event;
   }
 
-  async processSyncQueue(): Promise<{ total: number; successCount: number; failedCount: number }> {
-    if (this.isProcessingQueue) {
-      return { total: 0, successCount: 0, failedCount: 0 };
+  // Trước khi có ID trên Sheet, client dùng ID theo vị trí dòng. Chỉ chuyển
+  // một thao tác cũ khi số lô và tên cũ xác định được đúng một dòng duy nhất.
+  private reconcileLegacyUpdates(rows: any[]): void {
+    const queue = this.getSyncQueue();
+    const batches = this.getRawBatches();
+    let changed = false;
+    for (const event of queue) {
+      if (event.status === 'synced' || event.action !== 'UPDATE_LOT' || !/^(batch_sheet_\d+|sheet_row_\d+_.*)$/.test(event.lotId)) continue;
+      if (typeof event.payload.oldBatchNumber !== 'string' || typeof event.payload.oldBatchName !== 'string') continue;
+      const matches = rows.filter((row) => String(row.batchNumber || '').trim() === event.payload.oldBatchNumber!.trim()
+        && String(row.batchName || '').trim() === event.payload.oldBatchName!.trim());
+      const local = batches.filter((batch) => batch.id === event.lotId);
+      if (matches.length !== 1 || local.length !== 1 || typeof matches[0].id !== 'string' || !matches[0].id
+        || batches.some((batch) => batch.id === matches[0].id)
+        || queue.some((item) => item.action === 'CREATE_LOT' && item.lotId === event.lotId && item.status !== 'synced')) continue;
+      const oldId = event.lotId;
+      const newId = matches[0].id as string;
+      for (const item of queue) if (item.status !== 'synced' && item.lotId === oldId) item.lotId = newId;
+      local[0].id = newId;
+      try {
+        const legacy = JSON.parse(localStorage.getItem('donthuoc_ct:product_checked:v1') || '{}');
+        if (legacy[oldId]) { legacy[newId] = true; delete legacy[oldId]; localStorage.setItem('donthuoc_ct:product_checked:v1', JSON.stringify(legacy)); }
+      } catch { /* Giữ nguyên dấu kiểm cũ nếu dữ liệu không đọc được. */ }
+      changed = true;
     }
+    if (changed) { this.saveRawBatches(batches); this.saveSyncQueue(queue); }
+  }
+
+  processSyncQueue(): Promise<{ total: number; successCount: number; failedCount: number }> {
+    if (this.queueProcessing) return this.queueProcessing;
+    this.isProcessingQueue = true;
+    this.queueProcessing = this.runSyncQueue().finally(() => {
+      this.isProcessingQueue = false;
+      this.queueProcessing = null;
+    });
+    return this.queueProcessing;
+  }
+
+  private async runSyncQueue(): Promise<{ total: number; successCount: number; failedCount: number }> {
 
     const settings = this.getSettings();
     const gasUrl = settings.googleAppsScriptUrl?.trim();
@@ -384,18 +420,26 @@ export class StorageService {
       const probe = await fetch(gasUrl, { method: 'GET' });
       const version = await probe.json();
       if (!probe.ok || version.protocolVersion !== 2 || version.success !== true) throw new Error('Cần triển khai Apps Script phiên bản mới');
-    } catch {
+      if (Array.isArray(version.batches)) this.reconcileLegacyUpdates(version.batches);
+    } catch (err: any) {
+      const queue = this.getSyncQueue();
+      const first = queue.find((event) => event.status === 'pending' || event.status === 'failed');
+      if (first) {
+        first.status = 'failed';
+        first.errorMessage = err?.message || 'Không kết nối được Apps Script';
+        this.saveSyncQueue(queue);
+      }
       return { total: 0, successCount: 0, failedCount: 1 };
     }
-    if (this.isProcessingQueue) return { total: 0, successCount: 0, failedCount: 0 };
-    this.isProcessingQueue = true;
     const queue = this.getSyncQueue();
     const pendingEvents = queue.filter((e) => e.status === 'pending' || e.status === 'failed');
 
     let successCount = 0;
     let failedCount = 0;
+    const attempted = new Set<string>();
 
     for (const event of pendingEvents) {
+      attempted.add(event.eventId);
       try {
         event.lastAttempt = new Date().toISOString();
         event.retryCount = (event.retryCount || 0) + 1;
@@ -442,10 +486,12 @@ export class StorageService {
     }
 
     // Giữ các sự kiện mới được thêm trong lúc đang chờ mạng.
-    const processed = new Map(pendingEvents.filter((event) => event.lastAttempt).map((event) => [event.eventId, event]));
+    const processed = new Map(pendingEvents.filter((event) => attempted.has(event.eventId)).map((event) => [event.eventId, event]));
     this.saveSyncQueue(this.getSyncQueue().map((event) => processed.get(event.eventId) || event));
-    this.isProcessingQueue = false;
-    if (failedCount === 0 && this.getSyncQueue().some((event) => event.status === 'pending' && !processed.has(event.eventId))) void this.processSyncQueue();
+    if (failedCount === 0 && this.getSyncQueue().some((event) => event.status === 'pending' && !processed.has(event.eventId))) {
+      const next = await this.runSyncQueue();
+      return { total: pendingEvents.length + next.total, successCount: successCount + next.successCount, failedCount: next.failedCount };
+    }
 
     return {
       total: pendingEvents.length,
@@ -459,8 +505,9 @@ export class StorageService {
     this.automaticSync = (async () => {
       if (!this.isSheetConnected()) return { success: false, count: 0, message: 'Chưa cấu hình kết nối Sheet.' };
       await this.processSyncQueue();
-      if (this.isProcessingQueue || this.getSyncQueue().some((event) => event.status !== 'synced')) {
-        return { success: false, count: 0, message: 'Còn thay đổi chưa gửi được tới Sheet; dữ liệu trên máy được giữ lại.' };
+      const blocked = this.getSyncQueue().find((event) => event.status !== 'synced');
+      if (blocked) {
+        return { success: false, count: 0, message: `Còn thay đổi chưa gửi được tới Sheet${blocked.errorMessage ? ` (${blocked.errorMessage})` : ''}; dữ liệu trên máy được giữ lại.` };
       }
       return this.fetchBatchesFromSheet();
     })().finally(() => { this.automaticSync = null; });

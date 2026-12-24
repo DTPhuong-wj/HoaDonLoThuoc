@@ -87,13 +87,13 @@ const MainAppContent: React.FC = () => {
   }) => {
     try {
       if (batchToEdit) {
-        await storageService.updateBatch(batchToEdit.id, {
+        const result = await storageService.updateBatch(batchToEdit.id, {
           batchNumber: data.batchNumber,
           batchName: data.batchNames[0] || batchToEdit.batchName,
           labelColor: data.labelColor,
           importDate: data.importDate,
         });
-        showToast('Đã cập nhật thông tin dòng   thành công!', 'success');
+        showToast(result.message, storageService.getSyncQueue().some((event) => event.status !== 'synced') ? 'error' : 'success');
       } else {
         const res = await storageService.createBatches({
           batchNumber: data.batchNumber,
@@ -101,7 +101,7 @@ const MainAppContent: React.FC = () => {
           labelColor: data.labelColor,
           importDate: data.importDate,
         });
-        showToast(`Đã thêm ${res.count} tên   vào lô ${data.batchNumber} thành công!`, 'success');
+        showToast(res.message, storageService.getSyncQueue().some((event) => event.status !== 'synced') ? 'error' : 'success');
       }
 
       setBatchModalOpen(false);
