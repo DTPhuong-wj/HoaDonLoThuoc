@@ -74,4 +74,25 @@ await store.processSyncQueue();
 assert.equal(sheetIds.size, 1);
 assert.ok(store.getSyncQueue().every(e => e.status === 'synced'));
 assert.equal(store.getBatches().filter(b => b.batchNumber === '00088').length, 1);
+const duplicates = [
+  { id: 'keep', batchNumber: 'L1', batchName: 'A', labelColor: 'green', importDate: '2029-03-18', checked: false },
+  { id: 'remove', batchNumber: 'L1', batchName: 'A', labelColor: 'green', importDate: '2029-03-18', checked: true },
+];
+let supportsDuplicateDelete = false;
+const deletes: any[] = [];
+globalThis.fetch = async (_url, options) => {
+  if (options?.method === 'POST') deletes.push(JSON.parse(String(options.body)));
+  return Response.json({ success: true, protocolVersion: 2, supportsDuplicateDelete, batches: duplicates });
+};
+assert.equal((await store.fetchBatchesFromSheet()).success, true);
+await assert.rejects(store.deleteDuplicate('remove', 'keep'));
+assert.ok(store.getBatchById('remove')?.status === 'active');
+supportsDuplicateDelete = true;
+await store.deleteDuplicate('remove', 'keep');
+await store.processSyncQueue();
+assert.equal(store.getBatches().some(b => b.id === 'remove'), false);
+assert.equal(store.getBatchById('keep')?.checked, true);
+assert.equal(deletes[0].action, 'DELETE_LOT');
+assert.equal(deletes[0].payload.keepId, 'keep');
+await assert.rejects(store.deleteDuplicate('keep', 'keep'));
 console.log('Offline queue and editing checks passed');

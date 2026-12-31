@@ -56,6 +56,7 @@ export interface SyncEvent {
     checked?: boolean;
     oldBatchNumber?: string;
     oldBatchName?: string;
+    keepId?: string;
   };
   status: 'pending' | 'synced' | 'failed';
   retryCount: number;

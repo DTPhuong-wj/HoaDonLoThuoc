@@ -112,7 +112,7 @@ function doGet() {
     const count = Math.max(0, sheet.getLastRow() - 1);
     const values = count ? sheet.getRange(2, 1, count, 7).getValues() : [];
     const display = count ? sheet.getRange(2, 1, count, 7).getDisplayValues() : [];
-    return {success: true, batches: values.map(function (r, i) {
+    return {success: true, supportsDuplicateDelete: true, batches: values.map(function (r, i) {
       if (r[1] === '' && r[2] === '') return null;
       return {id: String(r[5]), batchNumber: lotCell(r[1], display[i][1]), batchName: lotCell(r[2], display[i][2]),
         textWarning: needsTextReview(r[1]) || needsTextReview(r[2]) ? 'Mã hoặc tên từng được lưu dạng số/ngày. Hãy đối chiếu và sửa nếu cần; số 0 đã mất không thể tự khôi phục.' : undefined,
@@ -156,6 +156,34 @@ function doPost(e) {
         sheet.getRange(sheet.getLastRow(), 7).setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build());
         ids.push(item.id);
       });
+    } else if (data.action === 'DELETE_LOT' && p.keepId) {
+      const target = ids.indexOf(String(data.lotId));
+      const keeper = ids.indexOf(String(p.keepId));
+      if (keeper < 0 || String(data.lotId) === String(p.keepId)) throw new Error('Không tìm thấy dòng cần giữ');
+      const archive = PropertiesService.getScriptProperties();
+      const archiveKey = 'duplicate_archive_' + String(data.lotId);
+      if (target < 0) {
+        const saved = archive.getProperty(archiveKey);
+        if (saved && JSON.parse(saved).keepId === String(p.keepId)) return {success: true};
+        throw new Error('Không tìm thấy bản trùng');
+      }
+      if (keys[target] !== keys[keeper] || lotText(rows[target][3]).toLocaleLowerCase('vi') !== lotText(rows[keeper][3]).toLocaleLowerCase('vi'))
+        throw new Error('Hai dòng không còn trùng mã, tên, ngày và nhãn');
+      const rowNumber = target + 2;
+      const lastColumn = sheet.getLastColumn();
+      if (lastColumn > 7) {
+        const extra = sheet.getRange(rowNumber, 8, 1, lastColumn - 7);
+        if (extra.getValues()[0].some(function (v) { return v !== ''; }) ||
+            extra.getFormulas()[0].some(function (v) { return v !== ''; }))
+          throw new Error('Dòng có dữ liệu ngoài cột G, cần đối chiếu thủ công');
+      }
+      // Lưu bản gốc trước khi xóa để có thể đối chiếu/khôi phục.
+      const snapshot = {keepId: String(p.keepId), row: rowNumber, values: rows[target],
+        formulas: sheet.getRange(rowNumber, 1, 1, 7).getFormulas()[0], archivedAt: new Date().toISOString()};
+      archive.setProperty(archiveKey, JSON.stringify(snapshot));
+      if (rows[target][6] === true && rows[keeper][6] !== true) sheet.getRange(keeper + 2, 7).setValue(true);
+      SpreadsheetApp.flush();
+      sheet.deleteRow(rowNumber);
     } else if (data.action === 'UPDATE_LOT' || data.action === 'SET_CHECKED') {
       const index = ids.indexOf(String(data.lotId));
       if (index < 0) throw new Error('Không tìm thấy ID sản phẩm trên Sheet');

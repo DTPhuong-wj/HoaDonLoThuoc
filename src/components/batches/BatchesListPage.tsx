@@ -25,6 +25,7 @@ interface BatchesListPageProps {
   onCheckBatch: (id: string, checked: boolean) => void;
   onEditBatch: (batch: Batch) => void;
   onDeleteBatch: (batch: Batch) => void;
+  onDeleteDuplicate: (batch: Batch, keeper: Batch) => void;
   onOpenCreateBatch: () => void;
   onOpenSheetLink: () => void;
   isSheetConnected: boolean;
@@ -37,6 +38,7 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
   onCheckBatch,
   onEditBatch,
   onDeleteBatch,
+  onDeleteDuplicate,
   onOpenCreateBatch,
   onOpenSheetLink,
   isSheetConnected,
@@ -47,6 +49,7 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
   const [sortOrder, setSortOrder] = useState<'original' | 'asc' | 'desc'>('asc');
   const [exportError, setExportError] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [keepIds, setKeepIds] = useState<Record<string, string>>({});
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(searchTerm.trim().toLocaleLowerCase('vi')), 250);
     return () => window.clearTimeout(timer);
@@ -382,13 +385,27 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
       {duplicateGroups.length > 0 && (
         <details className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
           <summary className="cursor-pointer font-semibold">Rà soát {duplicateGroups.length} nhóm có thể trùng</summary>
-          <p className="my-2">Đối chiếu từng ID và sửa bản ghi cần phân biệt. Dữ liệu lịch sử được giữ nguyên.</p>
-          {duplicateGroups.map(group => <div key={group[0].id} className="py-2 border-t border-amber-200">
-            {group.map(b => <div key={b.id} className="flex flex-wrap items-center gap-2">
-              <span>{b.batchNumber} · {b.batchName} · {b.id}</span>
-              <button type="button" onClick={() => onEditBatch(b)} className="underline">Chỉnh sửa</button>
-            </div>)}
-          </div>)}
+          <p className="my-2">Chọn một dòng để giữ. Khi xóa bản trùng, dấu kiểm được giữ lại trên dòng còn lại.</p>
+          {duplicateGroups.map(group => {
+            const keeper = group.find(b => b.id === keepIds[group[0].id]) || group.find(b => b.checked) || group[0];
+            return <div key={group[0].id} className="py-2 border-t border-amber-200">
+              {group.map(b => <div key={b.id} className="flex flex-wrap items-center gap-2 py-1">
+                <label className="flex items-center gap-1">
+                  <input type="radio" name={`keep-${group[0].id}`} checked={keeper.id === b.id}
+                    onChange={() => setKeepIds(prev => ({ ...prev, [group[0].id]: b.id }))} />
+                  Giữ dòng này
+                </label>
+                <span>{b.batchNumber} · {b.batchName} · {formatDateVN(b.importDate)} · {b.labelColor === 'green' ? 'Nhãn xanh' : 'Nhãn trắng'} · {b.id}{b.checked ? ' · Đã kiểm tra' : ''}</span>
+                <button type="button" onClick={() => onEditBatch(b)} className="underline">Chỉnh sửa</button>
+                {keeper.id !== b.id && <button type="button" disabled={b.labelColor !== keeper.labelColor}
+                  title={b.labelColor !== keeper.labelColor ? 'Nhãn khác nhau, cần đối chiếu trước' : 'Xóa dòng này và giữ dòng đã chọn'}
+                  onClick={() => onDeleteDuplicate(b, keeper)}
+                  className="rounded-lg bg-rose-100 px-2 py-1 font-semibold text-rose-800 disabled:opacity-50">
+                  Xóa bản trùng
+                </button>}
+              </div>)}
+            </div>;
+          })}
         </details>
       )}
 

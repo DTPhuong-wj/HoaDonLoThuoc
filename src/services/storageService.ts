@@ -311,6 +311,32 @@ export class StorageService {
     void this.processSyncQueue();
   }
 
+  // Chỉ xóa bản trùng đã chọn, luôn giữ ít nhất một dòng cùng khóa.
+  async deleteDuplicate(id: string, keepId: string): Promise<void> {
+    const url = this.getSettings().googleAppsScriptUrl?.trim();
+    if (!url) throw new Error('Chưa kết nối Sheet.');
+    const response = await fetchSheet(url, { method: 'GET' });
+    const capabilities = await response.json();
+    if (!response.ok || capabilities.success !== true || capabilities.protocolVersion !== 2 || !capabilities.supportsDuplicateDelete)
+      throw new Error('Cần cập nhật Apps Script để xóa bản trùng an toàn.');
+    const batches = this.getRawBatches();
+    const duplicate = batches.find(b => b.id === id && b.status === 'active');
+    const keeper = batches.find(b => b.id === keepId && b.status === 'active');
+    if (!duplicate || !keeper || id === keepId ||
+      lotKey(duplicate.batchNumber, duplicate.batchName, duplicate.importDate) !== lotKey(keeper.batchNumber, keeper.batchName, keeper.importDate) ||
+      duplicate.labelColor !== keeper.labelColor) {
+      throw new Error('Hai dòng phải trùng mã, tên, ngày và nhãn. Hãy tải lại để đối chiếu.');
+    }
+    keeper.checked = Boolean(keeper.checked || duplicate.checked);
+    duplicate.status = 'deleted';
+    this.saveRawBatches(batches);
+    this.enqueueSyncEvent('DELETE_LOT', id, {
+      batchNumber: duplicate.batchNumber, batchName: duplicate.batchName,
+      labelColor: duplicate.labelColor, importDate: duplicate.importDate, keepId,
+    });
+    void this.processSyncQueue();
+  }
+
   /**
    * Xóa dòng thuốc trên Website (KHÔNG CẬP NHẬT HOẶC XÓA TRÊN GOOGLE SHEET)
    * Sheet chỉ lưu khi thêm mới và sửa.
@@ -434,6 +460,9 @@ export class StorageService {
       const probe = await fetchSheet(gasUrl, { method: 'GET' });
       const version = await probe.json();
       if (!probe.ok || version.protocolVersion !== 2 || version.success !== true) throw new Error('Cần triển khai Apps Script phiên bản mới');
+      if (!version.supportsDuplicateDelete && this.getSyncQueue().some(e => e.status !== 'synced' && e.action === 'DELETE_LOT' && e.payload.keepId)) {
+        throw new Error('Cần cập nhật Apps Script để xóa bản trùng an toàn');
+      }
       if (Array.isArray(version.batches)) this.reconcileLegacyUpdates(version.batches);
     } catch (err: any) {
       const queue = this.getSyncQueue();

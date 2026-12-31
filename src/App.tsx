@@ -158,6 +158,25 @@ const MainAppContent: React.FC = () => {
     });
   };
 
+  const handleDeleteDuplicate = (batch: Batch, keeper: Batch) => {
+    setDeleteModalConfig({
+      isOpen: true,
+      title: 'Xóa bản trùng',
+      message: `Xóa dòng ${batch.id} và giữ dòng ${keeper.id}? Dấu kiểm sẽ được giữ trên dòng còn lại.`,
+      itemName: `${batch.batchNumber} · ${batch.batchName}`,
+      onConfirm: async () => {
+        setDeleteModalConfig(prev => ({ ...prev, isOpen: false }));
+        try {
+          await storageService.deleteDuplicate(batch.id, keeper.id);
+          loadData();
+          showToast('Đã bỏ bản trùng trên máy, đang đồng bộ Sheet.', 'info');
+        } catch (err: any) {
+          showToast(err.message || 'Không thể xóa bản trùng.', 'error');
+        }
+      },
+    });
+  };
+
   const handleSheetLinkSuccess = (count: number) => {
     setIsSheetConnected(true);
     loadData();
@@ -206,6 +225,7 @@ const MainAppContent: React.FC = () => {
             }}
             onEditBatch={handleOpenEditBatch}
             onDeleteBatch={handleDeleteBatch}
+            onDeleteDuplicate={handleDeleteDuplicate}
             onOpenCreateBatch={handleOpenCreateBatch}
             onOpenSheetLink={() => setSheetLinkModalOpen(true)}
             isSheetConnected={isSheetConnected}

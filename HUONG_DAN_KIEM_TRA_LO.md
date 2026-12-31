@@ -39,3 +39,12 @@ Trước khi cập nhật Apps Script trên Sheet thật, nên lưu bản sao Sh
 xung đột trùng lặp giữa hai thiết bị, hàng đợi giữ thay đổi trên máy và báo lỗi;
 đối chiếu dữ liệu trước khi thử lại. Không xóa bộ nhớ trình duyệt khi còn hàng
 đợi chưa đồng bộ.
+
+## Xóa bản trùng
+
+Mở mục rà soát, chọn **Giữ dòng này**, rồi bấm **Xóa bản trùng** trên dòng
+khác. Chỉ xóa khi mã, tên, ngày và nhãn trùng nhau. Dấu kiểm được hợp nhất
+vào dòng giữ lại. Apps Script lưu bản chụp dòng bị xóa trong Script Properties
+với tiền tố `duplicate_archive_` trước khi xóa hàng. Nếu có dữ liệu ngoài
+cột G hoặc không lưu được bản chụp, thao tác bị chặn.
+Chức năng cần phiên bản Apps Script mới trên deployment hiện có.

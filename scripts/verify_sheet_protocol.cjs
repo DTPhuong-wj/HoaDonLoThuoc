@@ -3,12 +3,15 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 let uuid = 0;
 const rows = [['stt','lô','tên','nhãn','ngày','',''], [1,'L1','A','Nhãn xanh','2028-01-01','',''], [2,'L2✅','B','Nhãn trắng','2028-01-01','','']];
+const archives = new Map();
 const sheet = {
-  getMaxColumns: () => 7, getLastRow: () => rows.length,
+  getMaxColumns: () => 7, getLastRow: () => rows.length, getLastColumn: () => 7,
+  deleteRow: r => rows.splice(r - 1, 1),
   getRange(r, c, height = 1, width = 1) {
     return {
       getValues: () => Array.from({length:height}, (_, i) => Array.from({length:width}, (_, j) => rows[r - 1 + i]?.[c - 1 + j] ?? '')),
       getDisplayValues: () => Array.from({length:height}, (_, i) => Array.from({length:width}, (_, j) => String(rows[r - 1 + i]?.[c - 1 + j] ?? ''))),
+      getFormulas: () => Array.from({length:height}, () => Array(width).fill('')),
       setValues: (values) => { for (let i=0;i<height;i++) for (let j=0;j<width;j++) rows[r-1+i][c-1+j]=values[i][j]; },
       setValue(value) { rows[r-1][c-1]=value; return this; }, setDataValidation: () => {},
       setNumberFormat() { return this; },
@@ -19,6 +22,7 @@ const sheet = {
 const context = {
   SpreadsheetApp: { flush: () => {}, getActiveSpreadsheet: () => ({ getSheetByName: () => sheet }), newDataValidation: () => ({requireCheckbox() { return this; }, build() { return {}; }}) },
   Utilities: { getUuid: () => `uuid-${++uuid}` }, Session: {},
+  PropertiesService: { getScriptProperties: () => ({getProperty: k => archives.get(k) || null, setProperty: (k,v) => archives.set(k,v)}) },
   LockService: {getScriptLock: () => ({tryLock: () => true, releaseLock: () => {}})},
   ContentService: { MimeType: {JSON:'json'}, createTextOutput: (text) => ({text, setMimeType() {return this;}}) },
 };
@@ -78,6 +82,14 @@ assert.equal(post('CREATE_LOT', 'no-zero', {...race, batchNumber:'42', items:[{i
 assert.equal(post('SET_CHECKED', 'device-a', {checked:true}).success, true);
 assert.equal(post('UPDATE_LOT', 'next-day', {batchNumber:'00042', batchName:'ESO 40', labelColor:'Nhãn xanh', importDate:'2029-03-18'}).success, false);
 assert.equal(get().batches.find(b => b.id === 'device-a').checked, true);
+rows.push([100,'00042','Eso 40','Nhãn xanh','2029-03-18','duplicate-id',false]);
+assert.equal(post('DELETE_LOT', 'device-a', {keepId:'duplicate-id'}).success, true);
+assert.equal(get().batches.find(b => b.id === 'duplicate-id').checked, true);
+assert.equal(get().batches.some(b => b.id === 'device-a'), false);
+assert.ok(archives.has('duplicate_archive_device-a'));
+assert.equal(post('DELETE_LOT', 'device-a', {keepId:'duplicate-id'}).success, true);
+assert.equal(post('DELETE_LOT', 'no-zero', {keepId:'duplicate-id'}).success, false);
+assert.equal(post('DELETE_LOT', 'duplicate-id', {keepId:'duplicate-id'}).success, false);
 rows[2][5] = rows[1][5];
 assert.equal(get().success, false);
 console.log('Sheet protocol checks passed');

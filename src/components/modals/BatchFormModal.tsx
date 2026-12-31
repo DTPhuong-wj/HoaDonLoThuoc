@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { X, Package, CheckCircle2, Circle, AlertCircle, Plus, Trash2 } from 'lucide-react';
 import type { Batch, LabelColor } from '../../types/pharmacy';
 import { formatDateVN, getTodayDateString } from '../../utils/formatters';
-import { cleanLotText, formatDateInput, parseDateInput } from '../../utils/lotFields';
+import { cleanLotText, formatDateInput, maskDateTyping, parseDateInput } from '../../utils/lotFields';
 
 interface BatchFormModalProps {
   isOpen: boolean;
@@ -32,8 +32,11 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const submitting = useRef(false);
+  const dateComposing = useRef(false);
+  const manualDateSlashes = useRef(false);
 
   useEffect(() => {
+    manualDateSlashes.current = false;
     setDateTouched(false);
     setDateText(formatDateVN(batchToEdit?.importDate || getTodayDateString()));
     if (batchToEdit) {
@@ -52,6 +55,41 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
   }, [batchToEdit, isOpen]);
 
   if (!isOpen) return null;
+
+  const updateDateText = (value: string) => {
+    setDateText(value);
+    setDateTouched(false);
+    setImportDate(parseDateInput(value) || '');
+    if (error) setError(null);
+  };
+
+  const handleDateTyping = (input: HTMLInputElement, explicitSlash = false, deleting = false) => {
+    let value = input.value;
+    // Không thêm dấu thứ hai nếu người dùng gõ / ngay sau dấu đã tự chèn.
+    if (explicitSlash && /\/{2,}/.test(value)) {
+      value = value.replace(/\/{2,}/g, '/');
+      explicitSlash = false;
+    }
+    const slashCount = (value.match(/\//g) || []).length;
+    const previousCount = (dateText.match(/\//g) || []).length;
+    if (explicitSlash || slashCount > previousCount) manualDateSlashes.current = true;
+    if (!value.includes('/')) manualDateSlashes.current = false;
+    const formatted = manualDateSlashes.current ? value : maskDateTyping(value, deleting);
+    if (formatted !== input.value) {
+      const digitsBeforeCaret = value.slice(0, input.selectionStart ?? value.length).replace(/\D/g, '').length;
+      let caret = 0;
+      let digitsSeen = 0;
+      while (caret < formatted.length && digitsSeen < digitsBeforeCaret) {
+        if (/\d/.test(formatted[caret])) digitsSeen++;
+        caret++;
+      }
+      if (input.selectionStart === input.value.length) caret = formatted.length;
+      window.requestAnimationFrame(() => {
+        if (document.activeElement === input && input.value === formatted) input.setSelectionRange(caret, caret);
+      });
+    }
+    updateDateText(formatted);
+  };
 
   // Thêm một ô tên   mới
   const handleAddMedicineRow = () => {
@@ -293,9 +331,20 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
           <div className="space-y-1.5">
             <label htmlFor="expiry-text" className="text-xs font-bold text-slate-700">Hạn sử dụng <span className="text-rose-500">*</span></label>
             <div className="flex gap-2">
-              <input id="expiry-text" type="text" inputMode="numeric" placeholder="DD/MM/YYYY" value={dateText}
-                onChange={(e) => { const value = formatDateInput(e.target.value); setDateText(value); setDateTouched(false); const parsed = parseDateInput(value); setImportDate(parsed || ''); if (error) setError(null); }}
-                onBlur={() => { setDateTouched(true); const parsed = parseDateInput(dateText); if (parsed) setDateText(formatDateVN(parsed)); }} aria-invalid={dateTouched && !parseDateInput(dateText)}
+              <input id="expiry-text" type="text" inputMode="text" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                placeholder="DD/MM/YYYY" value={dateText}
+                onCompositionStart={() => { dateComposing.current = true; }}
+                onCompositionEnd={(e) => { dateComposing.current = false; handleDateTyping(e.currentTarget); }}
+                onChange={(e) => {
+                  if (dateComposing.current) setDateText(e.target.value);
+                  else {
+                    const event = e.nativeEvent as InputEvent;
+                    handleDateTyping(e.currentTarget, event.data === '/' ||
+                      (event.inputType === 'insertFromPaste' && e.currentTarget.value.includes('/')),
+                      event.inputType?.startsWith('delete'));
+                  }
+                }}
+                onBlur={() => { setDateTouched(true); const parsed = parseDateInput(dateText); setDateText(parsed ? formatDateVN(parsed) : formatDateInput(dateText)); }} aria-invalid={dateTouched && !parseDateInput(dateText)}
                 className="min-w-0 flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm" />
               <input type="date" aria-label="Chọn hạn sử dụng" value={importDate}
                 onChange={(e) => { setImportDate(e.target.value); setDateText(e.target.value ? formatDateVN(e.target.value) : ''); setDateTouched(false); if (error) setError(null); }}
