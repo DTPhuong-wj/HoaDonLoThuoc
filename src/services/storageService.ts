@@ -7,6 +7,7 @@ import type {
   LabelColor,
 } from '../types/pharmacy';
 import { generateUniqueId, getTodayDateString } from '../utils/formatters';
+import { cleanLotText, lotKey, looksLikeLegacyDate, suggestedLotYear } from '../utils/lotFields';
 
 const STORAGE_KEYS = {
   BATCHES: 'mint_pharma_batches_simple',
@@ -19,6 +20,13 @@ const DEFAULT_SETTINGS: SystemSettings = {
   sheetsSyncSecret: 'mint_pharma_secure_sync_secret_token_2026',
   defaultUser: 'Dược sĩ quản lý kho',
 };
+
+async function fetchSheet(url: string, options?: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 20000);
+  try { return await fetch(url, { ...options, signal: controller.signal }); }
+  finally { window.clearTimeout(timeout); }
+}
 
 export class StorageService {
   private isProcessingQueue = false;
@@ -36,21 +44,9 @@ export class StorageService {
       const existingRaw = localStorage.getItem(STORAGE_KEYS.BATCHES);
       if (existingRaw) {
         try {
-          const list = JSON.parse(existingRaw);
-          const hasMockData = Array.isArray(list) && list.some((b: any) =>
-            b.batchNumber && (
-              b.batchNumber.includes('LO-DHG-202601') ||
-              b.batchNumber.includes('LO-SANOFI-202602') ||
-              b.batchNumber.includes('LO-IMEX-202603') ||
-              b.batchNumber.includes('LO-TRAPHACO-202604') ||
-              b.batchNumber.includes('LO-STELLA-202605')
-            )
-          );
-          if (hasMockData) {
-            localStorage.setItem(STORAGE_KEYS.BATCHES, JSON.stringify([]));
-          }
+          JSON.parse(existingRaw);
         } catch {
-          localStorage.setItem(STORAGE_KEYS.BATCHES, JSON.stringify([]));
+          console.warn('[StorageService] Dữ liệu cục bộ không đọc được; giữ nguyên để đối chiếu.');
         }
       } else {
         localStorage.setItem(STORAGE_KEYS.BATCHES, JSON.stringify([]));
@@ -101,8 +97,9 @@ export class StorageService {
       try { legacyChecked = JSON.parse(localStorage.getItem('donthuoc_ct:product_checked:v1') || '{}') || {}; } catch { /* Giữ dữ liệu đang có. */ }
       return list.map((b) => ({
         id: b.id,
-        batchNumber: b.batchNumber || '',
-        batchName: b.batchName || '',
+        batchNumber: String(b.batchNumber ?? ''),
+        batchName: String(b.batchName ?? ''),
+        textWarning: b.textWarning || (looksLikeLegacyDate(String(b.batchNumber ?? '')) || looksLikeLegacyDate(String(b.batchName ?? '')) ? 'Mã hoặc tên có dạng ngày cũ. Hãy đối chiếu trước khi sửa.' : undefined),
         labelColor: (b.labelColor === 'white' ? 'white' : 'green') as LabelColor,
         importDate: b.importDate || '',
         checked: b.checked === true || (b.checked === undefined && legacyChecked[b.id] === true),
@@ -165,13 +162,14 @@ export class StorageService {
     importDate: string;
   }): Promise<{ success: boolean; message: string; count: number; batches: Batch[] }> {
     const now = new Date().toISOString();
-    const batchNumber = data.batchNumber.trim();
+    const batchNumber = cleanLotText(data.batchNumber);
+    if (!batchNumber) throw new Error('Vui lòng nhập mã lô');
     const labelColor = data.labelColor || 'green';
     const importDate = data.importDate || getTodayDateString();
 
     // Lọc danh sách tên thuốc, loại bỏ dòng trống
     const names = data.batchNames
-      .map((n) => n.trim())
+      .map(cleanLotText)
       .filter((n) => n.length > 0);
 
     if (names.length === 0) {
@@ -180,6 +178,12 @@ export class StorageService {
 
     const createdBatches: Batch[] = [];
     const currentBatches = this.getRawBatches();
+    const keys = new Set(currentBatches.filter((b) => b.status !== 'deleted').map((b) => lotKey(b.batchNumber, b.batchName, b.importDate)));
+    for (const name of names) {
+      const key = lotKey(batchNumber, name, importDate);
+      if (keys.has(key)) throw new Error(`Lô ${batchNumber} / ${name} cùng ngày đã tồn tại.`);
+      keys.add(key);
+    }
 
     names.forEach((medName) => {
       const newBatch: Batch = {
@@ -208,11 +212,11 @@ export class StorageService {
       importDate,
     });
 
-    const sync = await this.processSyncQueue();
+    void this.processSyncQueue();
 
     return {
       success: true,
-      message: sync.failedCount || this.getSyncQueue().some((event) => event.status !== 'synced') ? 'Đã lưu trên máy, chưa gửi được tới Sheet; hệ thống sẽ thử lại.' : `Đã thêm ${names.length} tên thuốc vào lô ${batchNumber} và đồng bộ Sheet.`,
+      message: `Đã lưu ${names.length} tên thuốc trên máy, đang đồng bộ Sheet.`,
       count: names.length,
       batches: createdBatches,
     };
@@ -262,6 +266,15 @@ export class StorageService {
       createdAt: current.createdAt,
       updatedAt: now,
     };
+    updated.batchNumber = cleanLotText(updated.batchNumber);
+    updated.batchName = cleanLotText(updated.batchName);
+    if (!updated.batchNumber || !updated.batchName) throw new Error('Mã và tên lô không được để trống.');
+    const key = lotKey(updated.batchNumber, updated.batchName, updated.importDate);
+    if (key !== lotKey(current.batchNumber, current.batchName, current.importDate) && batches.some((b) => b.id !== id && b.status !== 'deleted' && lotKey(b.batchNumber, b.batchName, b.importDate) === key)) {
+      throw new Error('Mã, tên và ngày của lô đã tồn tại.');
+    }
+    updated.textWarning = updated.batchNumber === current.batchNumber && updated.batchName === current.batchName
+      ? current.textWarning : undefined;
 
     batches[index] = updated;
     this.saveRawBatches(batches);
@@ -276,11 +289,11 @@ export class StorageService {
       oldBatchName: current.batchName,
     });
 
-    const sync = await this.processSyncQueue();
+    void this.processSyncQueue();
 
     return {
       success: true,
-      message: sync.failedCount || this.getSyncQueue().some((event) => event.status !== 'synced') ? 'Đã lưu trên máy, chưa gửi được tới Sheet; hệ thống sẽ thử lại.' : 'Đã cập nhật và đồng bộ Sheet.',
+      message: 'Đã lưu thay đổi trên máy, đang đồng bộ Sheet.',
       batch: updated,
     };
   }
@@ -340,6 +353,7 @@ export class StorageService {
     try {
       if (typeof window !== 'undefined') {
         localStorage.setItem(STORAGE_KEYS.SYNC_QUEUE, JSON.stringify(queue));
+        window.dispatchEvent(new Event('donthuoc:sync-queue'));
       }
     } catch (e) {
       console.error('[StorageService] Lỗi lưu hàng đợi:', e);
@@ -417,7 +431,7 @@ export class StorageService {
 
     // Chặn gửi tới Apps Script cũ trước khi thay đổi bất kỳ dữ liệu nào.
     try {
-      const probe = await fetch(gasUrl, { method: 'GET' });
+      const probe = await fetchSheet(gasUrl, { method: 'GET' });
       const version = await probe.json();
       if (!probe.ok || version.protocolVersion !== 2 || version.success !== true) throw new Error('Cần triển khai Apps Script phiên bản mới');
       if (Array.isArray(version.batches)) this.reconcileLegacyUpdates(version.batches);
@@ -457,7 +471,7 @@ export class StorageService {
           payload: event.payload,
         };
 
-        const response = await fetch(gasUrl, {
+        const response = await fetchSheet(gasUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'text/plain;charset=utf-8',
@@ -528,7 +542,7 @@ export class StorageService {
       }
       const beforeBatches = JSON.stringify(this.getRawBatches());
       const beforeQueue = JSON.stringify(this.getSyncQueue());
-      const response = await fetch(gasUrl, { method: 'GET' });
+      const response = await fetchSheet(gasUrl, { method: 'GET' });
       if (!response.ok) {
         throw new Error(`Máy chủ Google phản hồi mã lỗi HTTP ${response.status}`);
       }
@@ -561,7 +575,7 @@ export class StorageService {
         const batchName = String(b.batchName || '');
         const matches = localByKey.get(key({ batchNumber, batchName })) || [];
         const match = local.find((item) => item.id === b.id) || (matches.length === 1 && remoteByKey.get(key({ batchNumber, batchName })) === 1 ? matches[0] : undefined);
-        return { id: b.id, batchNumber, batchName, labelColor: b.labelColor === 'white' ? 'white' : 'green',
+        return { id: b.id, batchNumber, batchName, textWarning: b.textWarning || (looksLikeLegacyDate(batchNumber) || looksLikeLegacyDate(batchName) ? 'Mã hoặc tên có dạng ngày cũ. Hãy đối chiếu trước khi sửa.' : undefined), labelColor: b.labelColor === 'white' ? 'white' : 'green',
           importDate: b.importDate || '', checked: b.checked, status: 'active',
           createdAt: match?.createdAt || b.createdAt || new Date().toISOString(), updatedAt: b.updatedAt || new Date().toISOString() };
       });
@@ -585,12 +599,27 @@ export class StorageService {
       if (migration.length) localStorage.setItem('donthuoc_ct:product_checked:v1', JSON.stringify(legacy));
 
       this.saveRawBatches(batchesFromSheet);
-      if (migration.length) void this.processSyncQueue();
+      // Sửa riêng mã lô bị ép thành ngày theo năm hạn sử dụng của chính dòng.
+      // Dùng luồng UPDATE_LOT theo ID để giữ nguyên tên, hạn và dấu kiểm.
+      let repaired = 0;
+      let skipped = 0;
+      for (const batch of batchesFromSheet) {
+        const year = suggestedLotYear(batch.batchNumber, batch.importDate, batch.textWarning);
+        if (!year) continue;
+        try {
+          await this.updateBatch(batch.id, { batchNumber: year });
+          repaired++;
+        } catch {
+          // Có thể trùng khóa với dòng khác. Giữ nguyên để người dùng đối chiếu.
+          skipped++;
+        }
+      }
+      if (migration.length || repaired) void this.processSyncQueue();
 
       return {
         success: true,
         count: batchesFromSheet.length,
-        message: `Đã kết nối thành công! Đã nạp ${batchesFromSheet.length} dòng thuốc từ Sheet về Web.`,
+        message: `Đã nạp ${batchesFromSheet.length} dòng thuốc từ Sheet về Web.${repaired ? ` Đã sửa ${repaired} mã theo năm hạn sử dụng, đang đồng bộ.` : ''}${skipped ? ` Có ${skipped} mã cần đối chiếu do trùng.` : ''}`,
       };
     } catch (err: any) {
       return {

@@ -15,6 +15,13 @@ const MainAppContent: React.FC = () => {
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [isSheetConnected, setIsSheetConnected] = useState(storageService.isSheetConnected());
+  const [queueState, setQueueState] = useState(() => {
+    const queue = storageService.getSyncQueue();
+    return queue.some(e => e.status === 'failed') ? 'failed' : queue.some(e => e.status === 'pending') ? 'pending' : 'synced';
+  });
+  const [retryMessage, setRetryMessage] = useState('');
+  const [sheetError, setSheetError] = useState('');
+  const [checkingSheet, setCheckingSheet] = useState(true);
 
   const [batchModalOpen, setBatchModalOpen] = useState(false);
   const [batchToEdit, setBatchToEdit] = useState<Batch | null>(null);
@@ -50,6 +57,8 @@ const MainAppContent: React.FC = () => {
       if (!storageService.isSheetConnected()) return;
       const result = await storageService.syncFromSheetAutomatically();
       if (!active) return;
+      setCheckingSheet(false);
+      setSheetError(result.success ? '' : result.message);
       loadData();
       if (!result.success) showToast(`Không thể tự đồng bộ Sheet: ${result.message}`, 'error');
     };
@@ -59,6 +68,21 @@ const MainAppContent: React.FC = () => {
     const refresh = window.setInterval(() => { if (document.visibilityState === 'visible') void sync(); }, 60_000);
     return () => { active = false; window.clearInterval(refresh); window.removeEventListener('online', sync); };
   }, [loadData, showToast]);
+
+  useEffect(() => {
+    const updateQueue = () => {
+      const queue = storageService.getSyncQueue();
+      setQueueState(queue.some(e => e.status === 'failed') ? 'failed' : queue.some(e => e.status === 'pending') ? 'pending' : 'synced');
+      setRetryMessage(queue.find(e => e.status === 'failed')?.errorMessage || '');
+    };
+    updateQueue();
+    window.addEventListener('donthuoc:sync-queue', updateQueue);
+    window.addEventListener('storage', updateQueue);
+    return () => {
+      window.removeEventListener('donthuoc:sync-queue', updateQueue);
+      window.removeEventListener('storage', updateQueue);
+    };
+  }, []);
 
   const selectedBatch = selectedBatchId
     ? storageService.getBatchById(selectedBatchId) || batches.find((b) => b.id === selectedBatchId)
@@ -154,6 +178,17 @@ const MainAppContent: React.FC = () => {
       />
 
       <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        {isSheetConnected && <div role="status" className={`mb-4 rounded-xl px-3 py-2 text-xs font-medium ${queueState === 'failed' || (sheetError && queueState !== 'pending') ? 'bg-rose-50 text-rose-800' : 'bg-emerald-50 text-emerald-800'}`}>
+          {queueState === 'pending' ? 'Đang lưu / chờ đồng bộ' : queueState === 'failed' || sheetError ? 'Lỗi đồng bộ · Dữ liệu đã giữ trên máy' : checkingSheet ? 'Đang kiểm tra Sheet' : 'Đã đồng bộ'}
+          {(queueState === 'failed' || (sheetError && queueState !== 'pending')) && <><span className="mx-2">{retryMessage || sheetError}</span>
+            <button type="button" className="underline font-bold" onClick={async () => {
+              const result = await storageService.syncFromSheetAutomatically();
+              setSheetError(result.success ? '' : result.message);
+              setCheckingSheet(false);
+              loadData();
+              if (!result.success) setRetryMessage(result.message);
+            }}>Thử lại</button></>}
+        </div>}
         {selectedBatch ? (
           <BatchDetailView
             batch={selectedBatch}

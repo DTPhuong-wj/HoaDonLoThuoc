@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import { formatDateInput, parseDateInput, lotKey, looksLikeLegacyDate, suggestedLotYear } from '../src/utils/lotFields';
+import { createLotWorkbook } from '../src/utils/exportExcel';
+import type { Batch } from '../src/types/pharmacy';
+import ExcelJS from 'exceljs';
+
+assert.equal(formatDateInput('0501'), '05/01');
+assert.equal(formatDateInput('14102027'), '14/10/2027');
+assert.equal(parseDateInput('31122026'), '2026-12-31');
+assert.equal(parseDateInput('311226', 2026), '2026-12-31');
+assert.equal(parseDateInput('0501', 2026), '2026-01-05');
+assert.equal(parseDateInput('29022024'), '2024-02-29');
+assert.equal(parseDateInput('29022025'), null);
+assert.equal(parseDateInput('32/13/2026'), null);
+assert.equal(parseDateInput(''), null);
+assert.equal(looksLikeLegacyDate('2024'), false);
+assert.equal(looksLikeLegacyDate('00123'), false);
+assert.equal(looksLikeLegacyDate('Mon Jan 01 2024 00:00:00 GMT+0700 (Indochina Time)'), true);
+assert.equal(suggestedLotYear('Fri Jan 01 0326 00:00:00 GMT+0706 (Indochina Time)', '2029-03-18'), '2029');
+assert.equal(suggestedLotYear('01/01/2024', '2029-03-18', 'Ô ngày cũ'), '2029');
+assert.equal(suggestedLotYear('01/01/2024', '2029-03-18'), null);
+assert.equal(suggestedLotYear('2024', '2029-03-18'), null);
+assert.equal(suggestedLotYear('00123', '2029-03-18'), null);
+assert.equal(suggestedLotYear('Fri Jan 01 0326 00:00:00 GMT+0706', ''), null);
+assert.equal(lotKey(' 00123 ', '  Babytrim ', '2026-12-31'), lotKey('00123', 'babytrim', '2026-12-31'));
+assert.notEqual(lotKey('00123', '2024', ''), lotKey('123', '2024', ''));
+const batch: Batch = { id: 'fixed', batchNumber: '00123', batchName: '2024', labelColor: 'green',
+  importDate: '2027-10-14', checked: true, status: 'active', createdAt: '', updatedAt: '' };
+const bytes = await createLotWorkbook([batch]).xlsx.writeBuffer();
+const loaded = new ExcelJS.Workbook();
+await loaded.xlsx.load(bytes);
+const sheet = loaded.getWorksheet('Danh sách lô')!;
+assert.equal(sheet.getCell('B2').value, '00123');
+assert.equal(sheet.getCell('B2').numFmt, '@');
+assert.equal(sheet.getCell('C2').value, '2024');
+assert.equal(sheet.getCell('C2').numFmt, '@');
+assert.equal(sheet.getCell('E2').value, 'Có');
+console.log('Lot fields and Excel checks passed');

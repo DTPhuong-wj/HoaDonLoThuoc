@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Package, CheckCircle2, Circle, AlertCircle, Plus, Trash2 } from 'lucide-react';
 import type { Batch, LabelColor } from '../../types/pharmacy';
-import { formatDateVN, getTodayDateString, parseExpiryDate } from '../../utils/formatters';
+import { formatDateVN, getTodayDateString } from '../../utils/formatters';
+import { cleanLotText, formatDateInput, parseDateInput } from '../../utils/lotFields';
 
 interface BatchFormModalProps {
   isOpen: boolean;
@@ -11,7 +12,7 @@ interface BatchFormModalProps {
     batchNames: string[];
     labelColor: LabelColor;
     importDate: string;
-  }) => void;
+  }) => Promise<void>;
   onClose: () => void;
 }
 
@@ -29,6 +30,8 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
   const [dateText, setDateText] = useState(formatDateVN(getTodayDateString()));
   const [dateTouched, setDateTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
 
   useEffect(() => {
     setDateTouched(false);
@@ -94,33 +97,36 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting.current) return;
 
     if (!batchNumber.trim()) {
       setError('Vui lòng nhập Lô');
       return;
     }
 
-    const validNames = medicineNames.map((n) => n.trim()).filter((n) => n.length > 0);
+    const validNames = medicineNames.map(cleanLotText).filter((n) => n.length > 0);
     if (validNames.length === 0) {
       setError('Vui lòng nhập ít nhất 1 Tên');
       return;
     }
 
-    const validDate = parseExpiryDate(dateText);
+    const validDate = parseDateInput(dateText);
     if (!validDate) {
       setDateTouched(true);
       setError('Vui lòng nhập Hạn sử dụng hợp lệ theo định dạng DD/MM/YYYY');
       return;
     }
 
-    onSave({
-      batchNumber: batchNumber.trim(),
+    submitting.current = true;
+    setSaving(true);
+    try { await onSave({
+      batchNumber: cleanLotText(batchNumber),
       batchNames: validNames,
       labelColor,
       importDate: validDate,
-    });
+    }); } finally { submitting.current = false; setSaving(false); }
   };
 
   return (
@@ -154,6 +160,7 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-5">
+          {batchToEdit?.textWarning && <p className="text-xs text-amber-800 bg-amber-50 p-3 rounded-xl">{batchToEdit.textWarning}</p>}
           {error && (
             <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl flex items-center gap-2.5 text-xs text-rose-700">
               <AlertCircle size={16} className="shrink-0 text-rose-600" />
@@ -287,14 +294,14 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
             <label htmlFor="expiry-text" className="text-xs font-bold text-slate-700">Hạn sử dụng <span className="text-rose-500">*</span></label>
             <div className="flex gap-2">
               <input id="expiry-text" type="text" inputMode="numeric" placeholder="DD/MM/YYYY" value={dateText}
-                onChange={(e) => { const value = e.target.value; setDateText(value); setDateTouched(false); const parsed = parseExpiryDate(value); setImportDate(parsed || ''); if (error) setError(null); }}
-                onBlur={() => setDateTouched(true)} aria-invalid={dateTouched && !parseExpiryDate(dateText)}
+                onChange={(e) => { const value = formatDateInput(e.target.value); setDateText(value); setDateTouched(false); const parsed = parseDateInput(value); setImportDate(parsed || ''); if (error) setError(null); }}
+                onBlur={() => { setDateTouched(true); const parsed = parseDateInput(dateText); if (parsed) setDateText(formatDateVN(parsed)); }} aria-invalid={dateTouched && !parseDateInput(dateText)}
                 className="min-w-0 flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm" />
               <input type="date" aria-label="Chọn hạn sử dụng" value={importDate}
                 onChange={(e) => { setImportDate(e.target.value); setDateText(e.target.value ? formatDateVN(e.target.value) : ''); setDateTouched(false); if (error) setError(null); }}
                 className="min-w-0 w-36 px-2 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm" />
             </div>
-            {dateTouched && !parseExpiryDate(dateText) && <p className="text-xs text-rose-600">Nhập ngày hợp lệ theo định dạng DD/MM/YYYY.</p>}
+            {dateTouched && !parseDateInput(dateText) && <p className="text-xs text-rose-600">Nhập ngày hợp lệ theo định dạng DD/MM/YYYY.</p>}
           </div>
 
           {/* Form Actions */}
@@ -308,9 +315,10 @@ export const BatchFormModal: React.FC<BatchFormModalProps> = ({
             </button>
             <button
               type="submit"
+              disabled={saving}
               className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold shadow-xs transition-colors"
             >
-              {batchToEdit ? 'Lưu thay đổi' : `Lưu (${medicineNames.filter((n) => n.trim().length > 0).length || 1}  )`}
+              {saving ? 'Đang lưu…' : batchToEdit ? 'Lưu thay đổi' : `Lưu (${medicineNames.filter((n) => n.trim().length > 0).length || 1})`}
             </button>
           </div>
         </form>

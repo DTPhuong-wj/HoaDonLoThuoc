@@ -12,13 +12,14 @@
     "db:backup": "tsx server/scripts/backupDatabase.ts",
     "db:restore": "tsx server/scripts/restoreDatabase.ts",
     "lint": "oxlint",
-    "test": "tsx scripts/verify_all_requirements.ts",
+    "test": "tsx scripts/verify_lot_fields.ts && tsx scripts/verify_lot_sync.ts && node scripts/verify_sheet_protocol.cjs",
     "test:verify": "tsx scripts/verify_all_requirements.ts",
     "preview": "vite preview"
   },
   "dependencies": {
     "cors": "^2.8.6",
     "dotenv": "^18.0.9",
+    "exceljs": "^4.4.0",
     "express": "^5.3.0",
     "lucide-react": "^1.61.0",
     "mysql2": "^3.24.6",

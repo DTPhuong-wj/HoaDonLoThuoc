@@ -15,6 +15,7 @@ export interface Batch {
   labelColor: LabelColor; // 'green' -> Nhãn xanh | 'white' -> Nhãn trắng
   importDate: string; // Hạn sử dụng (YYYY-MM-DD)
   checked?: boolean;
+  textWarning?: string;
   status: 'active' | 'deleted';
   createdAt: string;
   updatedAt: string;

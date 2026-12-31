@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Package,
   Search,
@@ -15,6 +15,9 @@ import type { Batch, BatchFilterType } from '../../types/pharmacy';
 import { LabelColorBadge } from '../common/StatusBadge';
 import { formatDateVN, getExpiryStatus } from '../../utils/formatters';
 import { storageService } from '../../services/storageService';
+import { lotKey } from '../../utils/lotFields';
+
+const lotCollator = new Intl.Collator('vi', { numeric: true, sensitivity: 'base' });
 
 interface BatchesListPageProps {
   batches: Batch[];
@@ -40,6 +43,22 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
   initialFilter = 'all',
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [sortOrder, setSortOrder] = useState<'original' | 'asc' | 'desc'>('original');
+  const [exportError, setExportError] = useState('');
+  const [exporting, setExporting] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(searchTerm.trim().toLocaleLowerCase('vi')), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchTerm]);
+  const duplicateGroups = useMemo(() => {
+    const groups = new Map<string, Batch[]>();
+    batches.forEach(b => {
+      const key = lotKey(b.batchNumber, b.batchName, b.importDate);
+      groups.set(key, [...(groups.get(key) || []), b]);
+    });
+    return Array.from(groups.values()).filter(group => group.length > 1);
+  }, [batches]);
   const [filterLabel, setFilterLabel] = useState<BatchFilterType>(initialFilter);
   const [filterBatchNumber, setFilterBatchNumber] = useState<string>('all');
 
@@ -55,12 +74,12 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
         set.add(b.batchNumber.trim());
       }
     });
-    return Array.from(set).sort();
+    return Array.from(set).sort(lotCollator.compare);
   }, [batches]);
 
   // Lọc dữ liệu kết hợp đa tiêu chí: Lọc theo Lô + Lọc theo Nhãn + Tìm kiếm
   const filteredBatches = useMemo(() => {
-    return batches.filter((batch) => {
+    const filtered = batches.filter((batch) => {
       // 1. Lọc theo nhãn màu
       if (filterLabel === 'green' && batch.labelColor !== 'green') return false;
       if (filterLabel === 'white' && batch.labelColor !== 'white') return false;
@@ -69,8 +88,8 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
       if (filterBatchNumber !== 'all' && batch.batchNumber !== filterBatchNumber) return false;
 
       // 3. Tìm kiếm theo Lô   hoặc Tên  
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
+      if (debouncedSearch) {
+        const q = debouncedSearch;
         const matchBatchNum = batch.batchNumber.toLowerCase().includes(q);
         const matchName = batch.batchName.toLowerCase().includes(q);
         if (!matchBatchNum && !matchName) return false;
@@ -78,7 +97,10 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
 
       return true;
     });
-  }, [batches, filterLabel, filterBatchNumber, searchTerm]);
+    if (sortOrder !== 'original') filtered.sort((a, b) =>
+      (sortOrder === 'asc' ? 1 : -1) * (lotCollator.compare(a.batchName, b.batchName) || lotCollator.compare(a.batchNumber, b.batchNumber)));
+    return filtered;
+  }, [batches, filterLabel, filterBatchNumber, debouncedSearch, sortOrder]);
 
   const isFiltering = filterLabel !== 'all' || filterBatchNumber !== 'all' || searchTerm.trim().length > 0;
 
@@ -86,6 +108,19 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
     setFilterLabel('all');
     setFilterBatchNumber('all');
     setSearchTerm('');
+    setDebouncedSearch('');
+  };
+
+  const handleExportExcel = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setExportError('');
+    try {
+      const { downloadLotExcel } = await import('../../utils/exportExcel');
+      await downloadLotExcel(batches);
+    } catch {
+      setExportError('Không thể xuất Excel. Vui lòng thử lại.');
+    } finally { setExporting(false); }
   };
 
   const handleExportCSV = () => {
@@ -321,6 +356,17 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
           )}
 
           {/* Nút Xuất CSV */}
+          <select aria-label="Sắp xếp tên lô" value={sortOrder}
+            onChange={e => setSortOrder(e.target.value as typeof sortOrder)}
+            className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white">
+            <option value="original">Thứ tự mặc định</option>
+            <option value="asc">Tên A–Z</option>
+            <option value="desc">Tên Z–A</option>
+          </select>
+          <button type="button" onClick={handleExportExcel} disabled={exporting}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-700 text-white font-semibold text-xs shrink-0 disabled:opacity-60">
+            <Download size={14} />{exporting ? 'Đang xuất…' : 'Xuất Excel'}
+          </button>
           <button
             type="button"
             onClick={handleExportCSV}
@@ -332,6 +378,19 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
           </button>
         </div>
       </div>
+      {exportError && <p role="alert" className="text-sm text-rose-700">{exportError}</p>}
+      {duplicateGroups.length > 0 && (
+        <details className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          <summary className="cursor-pointer font-semibold">Rà soát {duplicateGroups.length} nhóm có thể trùng</summary>
+          <p className="my-2">Đối chiếu từng ID và sửa bản ghi cần phân biệt. Dữ liệu lịch sử được giữ nguyên.</p>
+          {duplicateGroups.map(group => <div key={group[0].id} className="py-2 border-t border-amber-200">
+            {group.map(b => <div key={b.id} className="flex flex-wrap items-center gap-2">
+              <span>{b.batchNumber} · {b.batchName} · {b.id}</span>
+              <button type="button" onClick={() => onEditBatch(b)} className="underline">Chỉnh sửa</button>
+            </div>)}
+          </div>)}
+        </details>
+      )}
 
       {/* Main Table: Chuẩn 5 cột */}
       <div className="bg-white rounded-3xl border border-slate-200/90 shadow-2xs overflow-hidden">
@@ -415,6 +474,7 @@ export const BatchesListPage: React.FC<BatchesListPageProps> = ({
                     {/* 3. Tên   thuộc lô đó */}
                     <td className="py-3.5 px-4 font-semibold text-slate-800 text-xs sm:text-sm">
                       {batch.batchName}
+                      {batch.textWarning && <span className="block text-xs font-normal text-amber-700" title={batch.textWarning}>Cần đối chiếu mã/tên cũ</span>}
                     </td>
 
                     {/* 4. Nhãn xanh hay trắng */}
